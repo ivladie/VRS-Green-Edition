@@ -1,4 +1,4 @@
-name: Build VRS Green Edition APK
+name: Build Skoda TS18 Launcher APK
 
 on:
   workflow_dispatch:
@@ -6,6 +6,9 @@ on:
     paths:
       - '*.zip'
       - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -17,22 +20,72 @@ jobs:
 
       - name: Find and extract project ZIP
         run: |
-          ZIP=$(find . -maxdepth 1 -iname "*.zip" | head -n 1)
+          set -euo pipefail
+
+          ZIP=$(find . -maxdepth 1 -type f -iname "*.zip" -print -quit)
+
           if [ -z "$ZIP" ]; then
             echo "ZIP archive not found"
             exit 1
           fi
-          mkdir project
+
+          mkdir -p project
           unzip -q "$ZIP" -d project
 
-      - name: Find Android project
+      - name: Find project directory
         run: |
-          DIR=$(find project -name settings.gradle -o -name settings.gradle.kts | head -n 1)
+          set -euo pipefail
+
+          DIR=$(find project -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -print -quit | xargs -r dirname)
+
           if [ -z "$DIR" ]; then
             echo "Android project not found"
             exit 1
           fi
-          echo "PROJECT_DIR=$(dirname "$DIR")" >> $GITHUB_ENV
+
+          if [ ! -f "$DIR/package.json" ]; then
+            echo "package.json not found in $DIR"
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+          echo "Found project: $DIR"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install React dependencies
+        run: |
+          cd "$PROJECT_DIR"
+          npm install --no-audit --no-fund
+
+      - name: Build React launcher
+        run: |
+          cd "$PROJECT_DIR"
+          npm run build
+
+      - name: Verify React build
+        run: |
+          cd "$PROJECT_DIR"
+          node scripts/verify-web-build.mjs
+
+      - name: Copy React launcher into Android
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          rm -rf android/app/src/main/assets/*
+          mkdir -p android/app/src/main/assets
+
+          cp -R dist/. android/app/src/main/assets/
+
+          node scripts/verify-android-assets.mjs
+
+          cmp dist/index.html android/app/src/main/assets/index.html
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -50,8 +103,20 @@ jobs:
           cd "$PROJECT_DIR"
           gradle assembleDebug
 
+      - name: Verify APK
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          APK=$(find android/app/build/outputs/apk/debug \
+            -name '*.apk' -print -quit)
+
+          test -n "$APK"
+          unzip -l "$APK" | grep -q 'assets/index.html'
+          unzip -l "$APK" | grep -q 'assets/assets/'
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: VRS-Green-Edition-APK
+          name: Skoda-TS18-Launcher-debug
           path: project/**/*.apk
